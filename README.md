@@ -31,9 +31,11 @@
 </div>
 
 
-RobotUse lets language-model agents select visual targets, choose grasps, and
-edit poses. Subagents keep local interaction histories and return outcomes to
-the main agent; the backend handles geometry, motion planning, and control.
+RobotUse is a robot agent harness for language-model-driven manipulation.
+Agents select visual targets, choose grasps, and edit poses. Subagents keep
+local interaction histories and return outcomes to the main agent; the backend
+handles geometry, motion planning, and control. A persistent playbook carries
+guidance from earlier execution attempts.
 
 <p align="center"><img src="docs/media/robotuse-overview.png" alt="A main agent delegates visual action choices to subagents and a robot backend, with playbook refinement across episodes." width="100%"></p>
 
