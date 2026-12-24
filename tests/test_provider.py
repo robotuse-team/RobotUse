@@ -40,6 +40,11 @@ def send(tmp_path, monkeypatch, *, role, tools, action, native=True, pose_editor
     session = OpenRouterSession(factory, role, 'tool-schema-session')
     if images is not None:
         factory.images = images
+    return request_body(session, monkeypatch, tools, action, messages)
+
+
+def request_body(session, monkeypatch, tools, action, messages):
+    native = not session.factory.json_action_fallback
     message = ({'tool_calls': [{'id': 'test-call', 'type': 'function', 'function': {
         'name': action['tool'], 'arguments': json.dumps(action['arguments'])}}]} if native else
         {'content': json.dumps(action)})
@@ -116,6 +121,58 @@ def test_inspection_omits_scene_only_for_pose_editor_with_preview(tmp_path, monk
     assert sum(b.get('type') == 'image_url' for b in blocks) == expected
     attached_labels = [b.get('text') for b in blocks if b.get('text') in refs]
     assert (refs[0] not in attached_labels) == (pose_editor and tool == 'inspect_candidate' and preview_present)
+
+
+@pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('narrow_tools', [False, True])
+def test_append_only_history_survives_candidate_inspection(tmp_path, monkeypatch, native, narrow_tools):
+    from PIL import Image
+    images = ImageRegistry()
+    refs = []
+    for color in ('red', 'cyan', 'orange'):
+        path = tmp_path / (color + '.png')
+        Image.new('RGB', (8, 8), color).save(path)
+        refs.append(images.add(path))
+    scene, inspection, preview = refs
+    factory = SimpleNamespace(images=images, model='offline-test', key='offline-test',
+        output_dir=tmp_path, json_action_fallback=not native, active_perception=True,
+        explicit_geometry_enabled=True, image_history_policy='current_turn', append_only_observations=True)
+    session = OpenRouterSession(factory, 'refiner', 'refiner-history')
+    tools: tuple[str, ...] = ('inspect_candidate', 'preview_candidate', 'adjust_grasp', 'finish')
+    task = {'candidate_ref': 'c1', 'instruction': 'Check the left rim.'}
+    history = [{'role': 'system', 'content': 'Review the candidate.'},
+               {'role': 'user', 'content': task}]
+    observation = {'role': 'user', 'content': {'current_observation': {'views': [{'image_ref': scene}]}}}
+
+    def turn(tool, result_image=None, **arguments):
+        action = {'tool': tool, 'arguments': {'candidate_ref': 'c1', **arguments}}
+        body = request_body(session, monkeypatch, tools, action, [*history, observation])
+        if result_image:
+            history.extend([{'role': 'assistant', **action},
+                            {'role': 'tool', 'tool': tool, 'content': {'image_refs': [result_image]}}])
+        return body['messages']
+
+    first = turn('inspect_candidate', inspection)
+    if narrow_tools:
+        # A restricted next turn still receives the previous inspection.
+        tools = ('preview_candidate', 'finish')
+    inspected = turn('preview_candidate', preview, azimuth_deg=10, elevation_deg=5, zoom=1)
+    resumed = turn('finish', status='success')
+    if not narrow_tools:
+        assert inspected[:len(first)] == first
+    assert resumed[:len(inspected)] == inspected
+    assert 'inspect_candidate' in inspected[0]['content']
+
+    # A changed task still discards the previous observation history.
+    task['instruction'] = 'Reassess the candidate from the latest view.'
+    reset = turn('finish', status='success')
+    assert 'Check the left rim.' not in json.dumps(reset)
+    new_images = inspected if narrow_tools else inspected[len(first):]
+    for messages, expected in [(first, [scene]), (new_images, [inspection]),
+                               (resumed[len(inspected):], [scene, preview]), (reset, [scene, preview])]:
+        blocks = [b for m in messages if isinstance(m['content'], list) for b in m['content']]
+        assert [b['text'] for b in blocks if b.get('text') in refs] == expected
+        assert sum(b['type'] == 'image_url' for b in blocks) == len(expected)
 
 
 def test_observation_motion_choices_reach_actual_provider_request(tmp_path, monkeypatch):

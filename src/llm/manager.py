@@ -126,7 +126,8 @@ class OpenRouterSession:
         if getattr(self.factory, 'intent_driven', False) and self.role != 'progress_review':
             instructions += (' Explicit waypoint offsets in metres are allowed through the declared waypoint '
                              'tool fields; do not construct pose matrices or joint trajectories.')
-        if getattr(self.factory, 'explicit_geometry_enabled', False):
+        explicit_geometry = getattr(self.factory, 'explicit_geometry_enabled', False)
+        if explicit_geometry:
             instructions = instructions.replace('Never output code, metric poses or joints.',
                 'Use the declared metric coordinate, height and angular fields. Never output code, '
                 'full pose matrices or joint trajectories.')
@@ -151,7 +152,7 @@ class OpenRouterSession:
         current_turn = image_policy == 'current_turn'
         inspection_refs = None
         latest_tool = next((m for m in reversed(messages) if m.get('role') == 'tool'), {})
-        if (getattr(self.factory, 'explicit_geometry_enabled', False)
+        if (explicit_geometry
                 and latest_tool.get('tool') == 'inspect_candidate'
                 and isinstance(latest_tool.get('content'), dict)):
             previews = self.factory.images.refs(latest_tool['content'].get('image_refs', []))
@@ -162,10 +163,16 @@ class OpenRouterSession:
             raise ValueError('append-only observations require current_turn image selection')
         if current_turn:
             if append_observations:
+                # A turn-specific system message would invalidate the retained prefix.
+                rgb_policy = 'Current RGB is supplied with every new decision'
+                if explicit_geometry and ('inspect_candidate' in tools or any(
+                        m.get('role') == 'tool' and m.get('tool') == 'inspect_candidate' for m in messages)):
+                    rgb_policy = ('Current RGB is supplied except immediately after inspect_candidate returns images. '
+                                  'For that decision only the inspection images are newly attached')
                 instructions += (' Observation snapshots and image attachments remain in chronological history. '
                     'Only the latest current_observation and request context describe current robot state and budgets. '
                     'Earlier snapshots, images, references and budgets are historical evidence, not current actionable state. '
-                    'Current RGB is supplied with every new decision; previews are proposals, not executed motion. '
+                    f'{rgb_policy}; previews are proposals, not executed motion. '
                     'Use current references for actions and historical images only for comparison.')
             else:
                 instructions += (' Only the current turn image attachment contains image pixels. Earlier image '
@@ -189,7 +196,7 @@ class OpenRouterSession:
                 recent_refs = inspection_refs
             recent_refs = self.factory.images.unique_refs_by_path(
                 ref for ref in self.factory.images.refs(messages) if ref in recent_refs)
-        if inspection_refs is not None:
+        if inspection_refs is not None and not append_observations:
             instructions += (' For this candidate inspection, only the candidate preview images are attached; '
                              'the separate current camera RGB images are omitted. Previews are proposals.')
         provider_messages = [{"role": "system", "content": instructions}]
